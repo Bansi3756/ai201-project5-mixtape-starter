@@ -75,3 +75,117 @@ The response returned `"count": 1`, and `Crown Heights Anthem` only showed once.
 
 ---
 
+## Issue #5 — Last song in playlist missing
+## How I reproduced it
+
+I fetched a playlist’s songs with:
+
+curl "http://127.0.0.1:5000/playlists/<playlist_id>/songs" | python3 -m json.tool
+
+The playlist was missing the last song in the list.
+
+## How I found the root cause
+
+I followed the playlist songs endpoint to get_playlist_songs() in services/playlist_service.py. The query was getting the songs in order, so I checked the return line.
+
+## The root cause
+
+The function returned:
+
+songs[:-1]
+
+That means “all songs except the last one.” So even though the database query got all the songs, the function removed the last song before returning the response.
+
+## My fix and side-effect check
+
+I changed:
+
+return [song.to_dict() for song in songs[:-1]]
+
+to:
+
+return [song.to_dict() for song in songs]
+
+After the fix, I fetched the playlist again and the last song showed up. The playlist order still worked because the query still sorts by position.
+
+## Issue #4 — Rating notification missing
+## How I reproduced it
+
+I rated a song as a user who did not originally share it:
+
+curl -X POST "http://127.0.0.1:5000/songs/<song_id>/rate" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id":"<rater_user_id>","score":5}'
+
+Then I checked the original sharer’s notifications:
+
+curl "http://127.0.0.1:5000/users/<song_owner_user_id>/notifications" | python3 -m json.tool
+
+The rating saved, but no notification was created.
+
+## How I found the root cause
+
+I compared the playlist notification code with the rating code in notification_service.py. add_to_playlist() created a notification, but rate_song() only saved the rating and returned it.
+
+The root cause
+
+The rating feature was missing the notification step. The rating was saved correctly, but the app never created a Notification record for the person who shared the song.
+
+## My fix and side-effect check
+
+I added this after the rating was saved:
+
+if song.shared_by != user_id:
+    create_notification(
+        user_id=song.shared_by,
+        notification_type="song_rated",
+        body=f"{rater.username} rated your song '{song.title}' {score} stars.",
+    )
+
+After the fix, I rated another user’s song again and checked their notifications. A new song_rated notification appeared. I also checked that the rating still saved correctly.
+
+## Commit Check
+
+I committed each fix separately:
+
+fix: deduplicate song search results
+fix: include last song in playlist response
+fix: notify song sharer when song is rated
+
+I checked the commits with:
+
+git log --oneline
+
+## Issue #1 — Listening streak resets on Sunday
+
+### How I reproduced it
+
+I checked the streak logic in `services/streak_service.py` and reproduced the Sunday case by using a user whose `last_listened_at` was Saturday and then running the streak update for Sunday. The streak reset to 1 instead of increasing by 1.
+
+### How I found the root cause
+
+I followed the streak endpoint to `update_listening_streak()` in `streak_service.py`. The function calculates how many days passed since the last listen. The suspicious part was the condition that handled consecutive days.
+
+### The root cause
+
+The code only increased the streak when `days_since_last == 1` and `today.weekday() != 6`. In Python, Sunday is `6` for `weekday()`. That meant a Saturday-to-Sunday listen was treated like a missed day, even though it was actually consecutive.
+
+### My fix and side-effect check
+
+I removed the weekday check and made the streak increase whenever `days_since_last == 1`.
+
+I changed:
+
+```python
+elif days_since_last == 1 and today.weekday() != 6:
+    user.listening_streak += 1
+```
+
+to:
+
+```python
+elif days_since_last == 1:
+    user.listening_streak += 1
+```
+
+After the fix, a Saturday-to-Sunday listen increased the streak instead of resetting it. Same-day listens still did not double-count, and skipped days still reset the streak.
