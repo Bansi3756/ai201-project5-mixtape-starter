@@ -189,3 +189,34 @@ elif days_since_last == 1:
 ```
 
 After the fix, a Saturday-to-Sunday listen increased the streak instead of resetting it. Same-day listens still did not double-count, and skipped days still reset the streak.
+
+## Issue #2 — Friends Listening Now shows people from yesterday
+
+### How I reproduced it
+
+I checked the Friends Listening Now logic using a friend whose last listen was from the previous night. When I fetched the listening-now endpoint the next morning, that friend still appeared because the listen was less than 24 hours old.
+
+### How I found the root cause
+
+I followed the listening-now endpoint to `get_friends_listening_now()` in `services/feed_service.py`. The function used a cutoff time to decide which listening events counted as recent.
+
+### The root cause
+
+The code used a 24-hour cutoff:
+
+```python
+cutoff = datetime.now(timezone.utc) - RECENT_THRESHOLD
+```
+
+Since `RECENT_THRESHOLD` was 24 hours, a song played yesterday at 11 PM could still appear today at 9 AM. That did not match the feature expectation, which was to show friends who listened today.
+
+### My fix and side-effect check
+
+I changed the cutoff to the start of the current calendar day instead of the last 24 hours:
+
+```python
+now = datetime.now(timezone.utc)
+cutoff = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+```
+
+After the fix, listens from yesterday no longer appeared in Friends Listening Now the next morning. Listens from today still appeared, and the function still only returned the most recent song per friend.
