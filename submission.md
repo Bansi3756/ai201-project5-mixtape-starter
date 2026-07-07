@@ -2,7 +2,7 @@
 
 ## AI Usage
 
-I used AI to help understand the service files and trace where each bug was coming from. I asked it to explain what the main functions did and then checked the code myself to make sure the explanation matched what was actually happening. I also used it to help write clearer root cause notes after I reproduced and fixed the bugs.
+I used AI to help understand the service files and trace where each bug was coming from. I asked it to explain what the main functions did, then checked the code myself to make sure the explanation matched what was actually happening. I also used it to help make my root cause notes clearer after I reproduced and fixed the bugs.
 
 ## Codebase Map
 
@@ -76,85 +76,93 @@ The response returned `"count": 1`, and `Crown Heights Anthem` only showed once.
 ---
 
 ## Issue #5 — Last song in playlist missing
-## How I reproduced it
+
+### How I reproduced it
 
 I fetched a playlist’s songs with:
 
+```bash
 curl "http://127.0.0.1:5000/playlists/<playlist_id>/songs" | python3 -m json.tool
+```
 
 The playlist was missing the last song in the list.
 
-## How I found the root cause
+### How I found the root cause
 
-I followed the playlist songs endpoint to get_playlist_songs() in services/playlist_service.py. The query was getting the songs in order, so I checked the return line.
+I followed the playlist songs endpoint to `get_playlist_songs()` in `services/playlist_service.py`. The query was getting the songs in order, so I checked the return line.
 
-## The root cause
+### The root cause
 
 The function returned:
 
+```python
 songs[:-1]
+```
 
 That means “all songs except the last one.” So even though the database query got all the songs, the function removed the last song before returning the response.
 
-## My fix and side-effect check
+### My fix and side-effect check
 
 I changed:
 
+```python
 return [song.to_dict() for song in songs[:-1]]
+```
 
 to:
 
+```python
 return [song.to_dict() for song in songs]
+```
 
 After the fix, I fetched the playlist again and the last song showed up. The playlist order still worked because the query still sorts by position.
 
+---
+
 ## Issue #4 — Rating notification missing
-## How I reproduced it
+
+### How I reproduced it
 
 I rated a song as a user who did not originally share it:
 
+```bash
 curl -X POST "http://127.0.0.1:5000/songs/<song_id>/rate" \
   -H "Content-Type: application/json" \
   -d '{"user_id":"<rater_user_id>","score":5}'
+```
 
 Then I checked the original sharer’s notifications:
 
+```bash
 curl "http://127.0.0.1:5000/users/<song_owner_user_id>/notifications" | python3 -m json.tool
+```
 
 The rating saved, but no notification was created.
 
-## How I found the root cause
+### How I found the root cause
 
-I compared the playlist notification code with the rating code in notification_service.py. add_to_playlist() created a notification, but rate_song() only saved the rating and returned it.
+I compared the playlist notification code with the rating code in `notification_service.py`. `add_to_playlist()` created a notification, but `rate_song()` only saved the rating and returned it.
 
-The root cause
+### The root cause
 
-The rating feature was missing the notification step. The rating was saved correctly, but the app never created a Notification record for the person who shared the song.
+The rating feature was missing the notification step. The rating was saved correctly, but the app never created a `Notification` record for the person who shared the song.
 
-## My fix and side-effect check
+### My fix and side-effect check
 
 I added this after the rating was saved:
 
+```python
 if song.shared_by != user_id:
     create_notification(
         user_id=song.shared_by,
         notification_type="song_rated",
         body=f"{rater.username} rated your song '{song.title}' {score} stars.",
     )
+```
 
-After the fix, I rated another user’s song again and checked their notifications. A new song_rated notification appeared. I also checked that the rating still saved correctly.
+After the fix, I rated another user’s song again and checked their notifications. A new `song_rated` notification appeared. I also checked that the rating still saved correctly.
 
-## Commit Check
-
-I committed each fix separately:
-
-fix: deduplicate song search results
-fix: include last song in playlist response
-fix: notify song sharer when song is rated
-
-I checked the commits with:
-
-git log --oneline
+---
 
 ## Issue #1 — Listening streak resets on Sunday
 
@@ -190,6 +198,8 @@ elif days_since_last == 1:
 
 After the fix, a Saturday-to-Sunday listen increased the streak instead of resetting it. Same-day listens still did not double-count, and skipped days still reset the streak.
 
+---
+
 ## Issue #2 — Friends Listening Now shows people from yesterday
 
 ### How I reproduced it
@@ -220,3 +230,23 @@ cutoff = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
 ```
 
 After the fix, listens from yesterday no longer appeared in Friends Listening Now the next morning. Listens from today still appeared, and the function still only returned the most recent song per friend.
+
+---
+
+## Commit Check
+
+I committed each fix separately:
+
+```text
+fix: deduplicate song search results
+fix: include last song in playlist response
+fix: notify song sharer when song is rated
+fix: keep listening streak across Sunday
+fix: limit listening now feed to today
+```
+
+I checked the commits with:
+
+```bash
+git log --oneline
+```
